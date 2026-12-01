@@ -307,11 +307,13 @@ mark { background: #fde047; color: #14212b; border-radius: 2px; }
       </div>
       <div class="row" style="margin-top:10px">
         <button class="btn small" id="btn-export-mov">⬇️ Exportar movimientos a Excel</button>
+        <button class="btn small" id="btn-export-prov">⬇️ Exportar los de la 8011111111</button>
       </div>
     </div>
     <div class="card"><h2>Movimientos a hacer</h2><p class="muted">Cajas en un picking que no es el suyo y adónde deben ir.</p><div id="inf-mov"></div></div>
     <div class="card"><h2>Pickings con problemas</h2><p class="muted">Ubicaciones de picking con varios artículos o con un artículo que no les corresponde.</p><div id="inf-mezcla"></div></div>
     <div class="card"><h2>Pickings sin su artículo</h2><p class="muted">Pickings asignados donde no hay stock de su artículo, y dónde hay palets para reponer.</p><div id="inf-vacios"></div></div>
+    <div class="card"><h2>En la 8011111111 con stock en cámara</h2><p class="muted">Artículos con el picking provisional 8011111111 que ya tienen stock disponible. Hay que buscarles un picking normal: se propone uno libre en el pasillo de su palet de reserva. Toca una ubicación para copiar su código.</p><div id="inf-prov"></div></div>
   </section>
 
   <!-- PICKINGS MULTI-ARTÍCULO (solo responsable) -->
@@ -662,6 +664,8 @@ const disponible = (f) => { const s = String(f.situacion ?? "").trim(); return !
 const caducado = (f) => { const s = String(f.situacion ?? "").trim(), d = String(f.sitDesc ?? "").trim();
   return /^505(\D|$)/.test(s) || /caduc/i.test(s) || /505|caduc|^(si|sí|x|1|true)$/i.test(d); };
 
+// Picking provisional de Madrid y Barcelona: se asigna a lo que acaba de entrar y aún no tiene picking en un pasillo
+const UBI_PROVISIONAL = "8011111111";
 function construirIndice() {
   TIPO_UBI = new Map(Object.entries(S.tiposUbi || {}).filter(([u]) => enZona(u))); // tipos recordados de cargas anteriores
   for (const f of S.vacias?.filas || []) { // el Excel de stock no trae el tipo de ubicación
@@ -705,13 +709,19 @@ function construirIndice() {
     if (!pickingDeArt.get(a.k).some((x) => normUbi(x) === u)) pickingDeArt.get(a.k).push(String(m.ubicacion).trim());
     ubiOriginal.set(u, String(m.ubicacion).trim());
   }
+  // El picking provisional 8011111111 no lleva el código del almacén delante, así que no pasa por enZona:
+  // vale el del maestro cargado en el almacén elegido. No cuenta como picking del artículo.
+  const provisionales = new Set();
+  for (const m of [...(S.maestro?.filas || []), ...S.maestroManual]) {
+    if (normUbi(m.ubicacion) === UBI_PROVISIONAL && String(m.articulo ?? "").trim()) provisionales.add(art(m.articulo, m.descripcion).k);
+  }
   for (const v of S.vacias?.filas || []) { if (!enZona(v.ubicacion)) continue; const u = normUbi(v.ubicacion); vacias.add(u); ubiOriginal.set(u, String(v.ubicacion).trim()); }
   for (const a of articulos.values()) {
     a.nombreN = norm(a.descripcion);
     a.lotes = [...new Set(a.filas.map((f) => f.loteN).filter(Boolean))];
     a.cads = [...new Set(a.filas.map((f) => f.cad).filter(Boolean))];
   }
-  IDX = { articulos, stockPorUbi, asignadoPorUbi, asignadosDeUbi, pickingDeArt, ubiOriginal, vacias, hayMaestro: maestro.length > 0 };
+  IDX = { articulos, stockPorUbi, asignadoPorUbi, asignadosDeUbi, pickingDeArt, ubiOriginal, vacias, provisionales, hayMaestro: maestro.length > 0 };
 }
 const verUbi = (u) => IDX.ubiOriginal.get(normUbi(u)) || u;
 
@@ -1152,6 +1162,58 @@ function calcularInforme() {
 }
 const nomArt = (k) => { const a = IDX.articulos.get(k); return a ? `${a.articulo} ${a.descripcion}` : k; };
 const LIM = 300;
+// Artículos con el picking provisional 8011111111 que ya tienen stock disponible en cámara, con un picking libre
+// propuesto en el pasillo (fila) de su palet de reserva. Si en ese pasillo no queda ninguno, el más cercano.
+let PROV = [];
+const cajasProv = (f) => (f.cajas === "" || f.cajas == null ? 1 : cantidad(f.cajas));
+function calcularProvisional() {
+  const lista = [], yaConPicking = [];
+  for (const k of IDX.provisionales) {
+    const a = IDX.articulos.get(k);
+    const conCajas = (a?.filas || []).filter((f) => cajasProv(f) > 0);
+    const disp = conCajas.filter(disponible);
+    if (!disp.length) continue;
+    if ((IDX.pickingDeArt.get(k) || []).length) { yaConPicking.push(k); continue; } // ya tiene otro picking en el maestro
+    // primero los palets disponibles, y dentro de ellos la caducidad más cercana: es el que alimentará el picking
+    const reserva = conCajas.filter((f) => !esPicking(f.ubicacion))
+      .sort((x, y) => disponible(y) - disponible(x) || (x.cad || "9").localeCompare(y.cad || "9"));
+    const enPicking = conCajas.filter((f) => esPicking(f.ubicacion));
+    const conPasillo = (f) => !esPlaya(f.ubicacion) && partesUbi(f.ubicacion);
+    const ref = reserva.find((f) => disponible(f) && conPasillo(f)) || reserva.find(conPasillo);
+    // si ya está en un picking que nadie tiene asignado y donde no hay nada más, ese es el más fácil de darle
+    const yaEn = [...new Set(enPicking.map((f) => f.u))].filter((u) => !IDX.asignadosDeUbi.has(u) && (IDX.stockPorUbi.get(u) || []).every((x) => x.k === k));
+    lista.push({ k, a, cajas: disp.reduce((s, f) => s + cajasProv(f), 0), reserva, enPicking, yaEn, ref, pRef: ref ? partesUbi(ref.ubicacion) : null, sugeridas: [], enSuPasillo: false });
+  }
+  const hayVacias = !!S.vacias?.filas?.length;
+  if (hayVacias) calcularLibres();
+  const num = (s) => parseInt(s, 10) || 0;
+  lista.sort((x, y) => (x.pRef ? 0 : 1) - (y.pRef ? 0 : 1) || num(x.pRef?.fila) - num(y.pRef?.fila) || num(x.pRef?.hueco) - num(y.pRef?.hueco) || x.k.localeCompare(y.k));
+  // la primera propuesta de cada artículo no se repite en otro, para que no se manden dos al mismo hueco
+  const usadas = new Set();
+  for (const p of lista) {
+    if (!p.pRef || !hayVacias) continue;
+    const libres = LIBRES.lista.filter((x) => !usadas.has(x.c));
+    const dist = (x) => Math.abs(num(x.hueco) - num(p.pRef.hueco));
+    const mismo = libres.filter((x) => x.fila === p.pRef.fila);
+    p.enSuPasillo = mismo.length > 0;
+    const cand = p.enSuPasillo ? mismo : libres;
+    p.sugeridas = cand.sort((x, y) => Math.abs(num(x.fila) - num(p.pRef.fila)) - Math.abs(num(y.fila) - num(p.pRef.fila)) || dist(x) - dist(y) || x.nivel - y.nivel).slice(0, 3);
+    if (p.sugeridas[0]) usadas.add(p.sugeridas[0].c);
+  }
+  return { lista, yaConPicking, hayVacias };
+}
+const txtPalet = (f) => `${verUbi(f.u)} (${cajasProv(f).toLocaleString("es-ES")} cj, lote ${f.lote || "—"}, cad. ${verFecha(f.cad) || "—"})`;
+function exportarProvisional() {
+  if (!PROV.length) { toast(`No hay artículos de la ${UBI_PROVISIONAL} con stock`); return; }
+  const filas = PROV.map((p) => ({
+    "Artículo": p.a.articulo, "Descriptivo": p.a.descripcion, "Cajas disponibles": p.cajas,
+    "Pasillo del palet": p.pRef ? p.pRef.fila : "", "Palets de reserva": p.reserva.map((f) => txtPalet(f) + (disponible(f) ? "" : ` sit. ${f.situacion}`)).join("; "),
+    "En picking": p.enPicking.map(txtPalet).join("; "), "Ya está en un picking sin asignar": p.yaEn.map(verUbi).join(" / "),
+    "Picking propuesto": p.sugeridas[0] ? verUbi(p.sugeridas[0].c) : "", "Código para el sistema": p.sugeridas[0] ? codigoSistema(p.sugeridas[0].c) : "",
+    "En su pasillo": p.sugeridas.length ? (p.enSuPasillo ? "Sí" : "No") : "", "Otras opciones": p.sugeridas.slice(1).map((x) => verUbi(x.c)).join(" / "),
+  }));
+  descargarExcel(filas, UBI_PROVISIONAL, `picking_${UBI_PROVISIONAL}_${S.ajustes.zona || ""}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
 // ---------- servidor ----------
 // La pestaña Movimientos ya no existe. Si a un móvil le quedaba algo anotado sin enviar, se envía igualmente.
 let ERROR_ENVIO = "", enviando = false, timerEnvio = null;
@@ -1329,16 +1391,34 @@ function pintarBase() {
 }
 function pintarInforme() {
   const { mov, mezcla, vacios } = calcularInforme();
-  MOVS = mov;
+  const prov = calcularProvisional();
+  MOVS = mov; PROV = prov.lista;
   const f = norm($("#filtro-informe").value);
   const pasa = (...t) => !f || t.some((x) => norm(x).includes(f));
   const hayStock = IDX.articulos.size && S.stock;
 
   $("#tiles").innerHTML = [
     [mov.length, "movimientos a hacer"], [mezcla.length, "pickings con problemas"], [vacios.length, "pickings sin su artículo"],
+    [prov.lista.length, `en la ${UBI_PROVISIONAL} con stock`],
   ].map(([n, t]) => `<div class="tile"><b>${n}</b><span>${t}</span></div>`).join("");
 
-  if (!hayStock) { ["#inf-mov", "#inf-mezcla", "#inf-vacios"].forEach((s) => ($(s).innerHTML = `<p class="muted">Carga el Excel de stock.</p>`)); return; }
+  if (!hayStock) { ["#inf-mov", "#inf-mezcla", "#inf-vacios", "#inf-prov"].forEach((s) => ($(s).innerHTML = `<p class="muted">Carga el Excel de stock.</p>`)); return; }
+
+  const m4 = prov.lista.filter((p) => pasa(nomArt(p.k), ...p.reserva.map((x) => verUbi(x.u)), ...p.sugeridas.map((x) => verUbi(x.c))));
+  const chip = (x) => `<button class="libre-ch" data-copiar="${esc(codigoSistema(x.c))}" title="${esc(nombreNivel(x.nivel))}">${esc(verUbi(x.c))}</button>`;
+  const otrosPicking = prov.yaConPicking.length ? `<p class="muted">${prov.yaConPicking.length} ${prov.yaConPicking.length === 1 ? "artículo tiene" : "artículos tienen"} la ${UBI_PROVISIONAL} y además otro picking en el maestro, así que no ${prov.yaConPicking.length === 1 ? "sale" : "salen"} aquí: ${prov.yaConPicking.slice(0, 10).map((k) => esc(IDX.articulos.get(k)?.articulo || k)).join(", ")}${prov.yaConPicking.length > 10 ? "…" : ""}.</p>` : "";
+  $("#inf-prov").innerHTML = !IDX.provisionales.size ? `<p class="muted">${IDX.hayMaestro || S.maestro?.filas?.length ? `Ningún artículo del maestro tiene la ${UBI_PROVISIONAL}.` : "Necesito el maestro de picking."}</p>`
+    : (!prov.hayVacias ? `<p class="muted">⚠️ Sin el Excel de ubicaciones vacías no puedo proponer un picking libre.</p>` : "") + otrosPicking
+    + (m4.length ? `<ul class="list">${m4.slice(0, LIM).map((p) => `<li>
+      <div><b>${esc(p.a.articulo)}</b> · ${esc(p.a.descripcion)} <span class="badge ok">${p.cajas.toLocaleString("es-ES")} cajas disponibles</span></div>
+      <div class="muted">${p.reserva.length ? `Reserva: ${p.reserva.slice(0, 3).map((x) => esc(txtPalet(x)) + (disponible(x) ? "" : caducado(x) ? ` <b style="color:var(--bad)">caducado</b>` : ` <b style="color:var(--bad)">sit. ${esc(x.situacion)}</b>`)).join(", ")}${p.reserva.length > 3 ? ` y ${p.reserva.length - 3} más` : ""}` : "Sin palets en reserva"}</div>
+      ${p.enPicking.length ? `<div class="muted">En picking: ${p.enPicking.slice(0, 3).map((x) => esc(txtPalet(x))).join(", ")}</div>` : ""}
+      ${p.yaEn.length ? `<div style="margin-top:6px"><span class="badge ok">Ya está en un picking sin asignar</span><div class="libre-chips" style="margin-top:6px">${p.yaEn.map((u) => chip({ c: u, nivel: nivelDe(verUbi(u)) })).join("")}</div></div>` : ""}
+      <div style="margin-top:6px">${!p.pRef ? (p.yaEn.length ? "" : `<span class="badge warn">${p.reserva.length ? "Su palet está en playa: no hay pasillo" : "Sin palet en un pasillo"}</span> Busca uno en la pestaña Libres.`)
+        : !prov.hayVacias ? `Pasillo <b>${esc(p.pRef.fila)}</b>`
+        : p.sugeridas.length ? `${p.enSuPasillo ? `<span class="badge ok">Pasillo ${esc(p.pRef.fila)}</span>` : `<span class="badge warn">No queda libre en el pasillo ${esc(p.pRef.fila)}</span> Lo más cerca:`}<div class="libre-chips" style="margin-top:6px">${p.sugeridas.map(chip).join("")}</div>`
+        : `<span class="badge bad">No hay ningún picking libre</span>`}</div></li>`).join("")}</ul>${m4.length > LIM ? `<p class="muted">Mostrando ${LIM} de ${m4.length}. Exporta a Excel para verlos todos.</p>` : ""}`
+      : `<p class="muted">${prov.lista.length ? "Ninguno coincide con el filtro." : `Ningún artículo de la ${UBI_PROVISIONAL} tiene stock disponible 👍`}</p>`);
   const sinMaestro = !IDX.hayMaestro ? `<p class="muted">⚠️ Sin maestro de picking solo puedo detectar mezclas de artículos, no adónde va cada uno.</p>` : "";
 
   const m1 = mov.filter((m) => pasa(m.desde, m.destino, m.f.articulo, m.f.descripcion, m.f.ua));
@@ -2090,6 +2170,11 @@ $("#tab-pickings").addEventListener("click", async (e) => {
   await guardar("pickHechos"); pintarPickings();
 });
 $("#btn-export-mov").addEventListener("click", exportarMovimientos);
+$("#btn-export-prov").addEventListener("click", exportarProvisional);
+$("#inf-prov").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-copiar]");
+  if (b) await copiar(b.dataset.copiar);
+});
 $("#btn-export-maestro").addEventListener("click", () => {
   const filas = [...IDX.asignadosDeUbi].flatMap(([u, ks]) => [...ks].map((k) => [u, k])).map(([u, k]) => ({ "Artículo": IDX.articulos.get(k)?.articulo || k, "Descriptivo": IDX.articulos.get(k)?.descripcion || "", "Ubicación picking": verUbi(u) }));
   if (!filas.length) return toast("No hay maestro");

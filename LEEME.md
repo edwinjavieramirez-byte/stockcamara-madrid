@@ -5,7 +5,7 @@ App web para móvil (Chrome Android) que:
 1. Carga los Excel de **stock**, **maestro de picking** y **ubicaciones vacías** (se guardan solo en el móvil).
 2. **Escanea** la etiqueta de una caja con una foto y te dice qué artículo es, cuál es su picking y cuántas cajas hay en stock: en picking, en reserva y en qué ubicaciones.
 3. **Descargas:** carga el PDF del listado de pedidos de compras del día y te dice en qué picking va cada artículo, para imprimirlo.
-4. Saca un **informe**: cajas fuera de su picking y adónde llevarlas, pickings mezclados, y pickings sin su artículo (con palets de reserva para reponer).
+4. Saca un **informe**: cajas fuera de su picking y adónde llevarlas, pickings mezclados, pickings sin su artículo (con palets de reserva para reponer) y artículos del picking provisional 8011111111 que ya tienen stock (con un picking libre propuesto en su pasillo).
 
 La antigua pestaña **Movimientos** (anotar movimientos desde el móvil para el responsable) se ha quitado porque ya no se usa.
 
@@ -70,6 +70,21 @@ Pestaña **Descargas**, para todos.
 - **Comprobación:** en cada pedido, las unidades de los artículos tienen que sumar su «TOTAL PEDIDO». Si no cuadran, o si hay artículos sin una cabecera de PROVEEDOR delante, el pedido sale con un aviso naranja para revisarlo en el original, y nunca se mezcla con el del proveedor anterior. Los códigos de proveedor pueden llevar letras (p. ej. W999).
 - El listado se queda guardado en ese dispositivo hasta que cargues otro o pulses **Quitar el listado**. Un listado cargado con una versión anterior de la app hay que volver a cargarlo para que se lea con la nueva.
 - Si cambias de almacén, el picking se busca en el maestro del almacén nuevo.
+
+## Artículos en la 8011111111 (picking provisional)
+
+En Madrid y Barcelona, la **8011111111** es el picking que se pone a lo que acaba de entrar y aún no tiene un picking en un pasillo. El último apartado del **Informe**, «En la 8011111111 con stock en cámara», saca los artículos que la tienen en el maestro y ya tienen **stock disponible** (situación 100), para buscarles un picking normal. No hay que cargar nada más: usa el stock, el maestro y las vacías del almacén elegido.
+
+1. De cada artículo sale cuántas cajas disponibles hay y sus **palets de reserva** (primero los disponibles y, entre ellos, la caducidad más próxima). Los que tienen otra situación salen en rojo.
+2. **Picking propuesto:** ubicaciones de picking **libres** (vacías y sin artículo asignado, las mismas de la pestaña **Libres**) en el **pasillo (fila) de su palet de reserva**, empezando por las más cercanas a su hueco. Si en ese pasillo no queda ninguna, sale en naranja «No queda libre en el pasillo…» con las de los pasillos más cercanos. Para que no se manden dos artículos al mismo hueco, la primera propuesta de uno no se repite en otro.
+3. Si el artículo ya está en un picking que nadie tiene asignado (y no hay nada más en él), sale «Ya está en un picking sin asignar» con esa ubicación.
+4. Tocar una ubicación copia su código para el sistema (con el 99 delante). **Exportar los de la 8011111111** saca la lista en Excel con el picking propuesto y su código.
+
+- No salen los que no tienen stock disponible, ni los que además de la 8011111111 ya tienen otro picking en el maestro (se avisa cuáles son, para quitarles la 8011111111).
+- Si el palet solo está en la **playa** (no es un pasillo), no se propone ninguno: hay que buscarlo en **Libres**.
+- La 8011111111 no lleva el código del almacén delante, así que vale la del maestro cargado en el almacén elegido.
+- Sin el Excel de ubicaciones vacías solo se dice el pasillo, sin proponer ubicación.
+- **Coste:** ninguno.
 
 ## Stock caducado (situación 505)
 
